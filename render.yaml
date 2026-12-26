@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: kettle-rally
+    runtime: node
+    plan: free
+    region: oregon
+    buildCommand: "echo no build needed"
+    startCommand: node server.js
+    healthCheckPath: /healthz
