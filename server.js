@@ -72,11 +72,11 @@ function sync(r) {
   const h = r.pl.find(p => p.id === r.host);
   if (!h || !here(h)) { const n = r.pl.find(here) || h || r.pl[0]; if (n) r.host = n.id; }
   if (r.st === 'race') { const o = owners(r); if (o.join() !== r.own.join()) { r.own = o; all(r, { t: 'own', own: o }); } }
-  all(r, { t: 'room', code: r.code, host: r.host, st: r.st, ti: r.ti, d: r.d, l: r.l, bots: r.bots, pl: r.pl.map(p => ({ id: p.id, nm: p.nm, ri: p.ri, vi: p.vi, pts: p.pts, away: here(p) ? 0 : 1 })) });
+  all(r, { t: 'room', code: r.code, host: r.host, st: r.st, ti: r.ti, d: r.d, l: r.l, bots: r.bots, rnd: r.rnd, pl: r.pl.map(p => ({ id: p.id, nm: p.nm, ri: p.ri, vi: p.vi, pts: p.pts, away: here(p) ? 0 : 1 })) });
 }
 // Rivals, and the karts of anyone who has stepped away, are driven by one player who is in the race.
 const owners = r => { const act = r.pl.filter(p => here(p) && p.inRace), d = (act.find(p => p.id === r.host) || act[0] || { id: 0 }).id; return r.grid.map(g => act.some(p => p.id === g.id) ? g.id : d); };
-function make(pub) { let code; do code = Array.from({ length: 4 }, () => 'BCDFGHJKLMNPQRSTVWXZ'[crypto.randomInt(20)]).join(''); while (rooms.has(code)); const r = { code, pub, pl: [], host: 0, st: 'lobby', ti: Math.floor(Math.random() * NT), d: 1, l: 1, bots: true, n: 0 }; rooms.set(code, r); return r; }
+function make(pub) { let code; do code = Array.from({ length: 4 }, () => 'BCDFGHJKLMNPQRSTVWXZ'[crypto.randomInt(20)]).join(''); while (rooms.has(code)); const r = { code, pub, pl: [], host: 0, st: 'lobby', ti: Math.floor(Math.random() * NT), d: 1, l: 1, bots: true, rnd: false, last: [], n: 0 }; rooms.set(code, r); return r; }
 function enter(c, r, m) {
   if (c.p) return;
   const p = { id: ++r.n, tok: crypto.randomBytes(12).toString('hex'), nm: name(m.nm), ri: int(m.ri, 0, NR - 1, 0), vi: int(m.vi, 0, NV - 1, 0), pts: 0, c, away: false };
@@ -88,6 +88,8 @@ function gone(c) { const p = c.p, r = c.room; if (!p || p.c !== c) return; p.c =
 
 function startRace(r) {
   const act = r.pl.filter(here); if (!act.length) return;
+  if (r.rnd) { do r.ti = crypto.randomInt(NT); while (r.last.includes(r.ti)); }
+  r.last = [r.ti, ...r.last].slice(0, 8);
   const grid = act.map(p => ({ id: p.id, nm: p.nm, ri: p.ri, vi: p.vi }));
   if (r.bots) { const free = (n, k) => shuffle([...Array(n).keys()].filter(i => !grid.some(g => g[k] === i))), rs = free(NR, 'ri'), vs = free(NV, 'vi'); while (grid.length < MAX) grid.push({ id: 0, nm: '', ri: rs.pop(), vi: vs.pop() }); }
   r.pl.forEach(p => { p.inRace = act.includes(p); p.ok = false; });
@@ -108,7 +110,7 @@ function finish(r) {
   o.forEach((x, i) => { x.p = i + 1; x.pt = PTS[i]; const p = x.id && r.pl.find(p => p.id === x.id); if (p) p.pts += x.pt; });
   r.st = 'lobby'; r.doneAt = 0; for (const p of r.pl) if (p.c && p.inRace) p.c.send({ t: 'end', order: o.map(({ g, fin, p, pt }) => ({ g, fin, p, pt })) }); r.pl.forEach(p => p.inRace = false); sync(r);
 }
-const ITEMS = new Set(['bolt', 'soot', 'coal', 'shield', 'whistle']), fine = Number.isFinite;
+const ITEMS = new Set(['bolt', 'soot', 'coal', 'shield', 'whistle', 'oil', 'mine', 'jam', 'firework', 'tornado', 'anvil', 'globe', 'grapple', 'spring', 'bees', 'boombox', 'over', 'tacks', 'pie', 'bowl']), KINDS = new Set(['slow', 'tug', 'skid', 'flat', 'freeze', 'sting', 'pie', 'toss']), fine = Number.isFinite;
 function onMsg(c, m) {
   if (!c.p) {
     if (rooms.size > 400 && (m.t === 'make' || m.t === 'quick')) return c.send({ t: 'err', m: 'The server is full. Try again soon.', fatal: 1 });
@@ -120,17 +122,17 @@ function onMsg(c, m) {
   }
   const p = c.p, r = c.room, host = r.host === p.id;
   switch (m.t) {
-    case 's': if (r.st === 'race' && r.gone && Array.isArray(m.k)) for (const a of m.k.slice(0, MAX)) if (Array.isArray(a) && a.length === 16 && a.every(fine) && r.own[a[0]] === p.id) { const old = r.state[a[0]]; if (old && old[14]) a[14] = old[14]; r.state[a[0]] = a; (r.fresh ||= new Set()).add(a[0]); } break;
+    case 's': if (r.st === 'race' && r.gone && Array.isArray(m.k)) for (const a of m.k.slice(0, MAX)) if (Array.isArray(a) && a.length === 18 && a.every(fine) && r.own[a[0]] === p.id) { const old = r.state[a[0]]; if (old && old[14]) a[14] = old[14]; r.state[a[0]] = a; (r.fresh ||= new Set()).add(a[0]); } break;
     case 'e': {
       if (r.st !== 'race' || !r.gone || r.own[m.k] !== p.id) return; let o;
-      if (m.e === 'f' && ITEMS.has(m.it) && fine(m.sid)) o = { t: 'e', e: 'f', k: m.k, it: m.it, sid: m.sid };
+      if (m.e === 'f' && ITEMS.has(m.it) && fine(m.sid)) o = { t: 'e', e: 'f', k: m.k, it: m.it, sid: m.sid, tg: int(m.tg, 0, 7, -1) };
       if (m.e === 'b' && int(m.i, 0, 99, -1) >= 0) o = { t: 'e', e: 'b', k: m.k, i: m.i };
-      if (m.e === 'x' && fine(m.sid)) o = { t: 'e', e: 'x', k: m.k, sid: m.sid, h: m.h ? 1 : 0, kd: m.kd === 'slow' ? 'slow' : 0, o: int(m.o, 0, 7, -1) };
+      if (m.e === 'x' && fine(m.sid)) o = { t: 'e', e: 'x', k: m.k, sid: m.sid, h: m.h ? 1 : 0, kd: KINDS.has(m.kd) ? m.kd : 0, o: int(m.o, 0, 7, -1) };
       if (o) { const b = frame(1, Buffer.from(JSON.stringify(o))); for (const q of r.pl) if (q !== p && q.c && q.inRace) q.c.raw(b); } break;
     }
     case 'ok': p.ok = true; ready(r); break;
     case 'me': p.ri = int(m.ri, 0, NR - 1, p.ri); p.vi = int(m.vi, 0, NV - 1, p.vi); sync(r); break;
-    case 'opt': if (host) { r.ti = int(m.ti, 0, NT - 1, r.ti); r.d = int(m.d, 0, 2, r.d); r.l = int(m.l, 0, 2, r.l); if (typeof m.bots === 'boolean') r.bots = m.bots; sync(r); } break;
+    case 'opt': if (host) { r.ti = int(m.ti, 0, NT - 1, r.ti); r.d = int(m.d, 0, 2, r.d); r.l = int(m.l, 0, 2, r.l); if (typeof m.bots === 'boolean') r.bots = m.bots; if (typeof m.rnd === 'boolean') r.rnd = m.rnd; sync(r); } break;
     case 'start': if (host && r.st === 'lobby') startRace(r); break;
     case 'away': p.away = !!m.v; sync(r); ready(r); break;
     case 'bye': remove(r, p); c.end(); break;
