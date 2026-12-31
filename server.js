@@ -1,7 +1,7 @@
 // Kettle Rally: serves the game and runs online rooms. No packages needed, only Node 18 or newer.
 const http = require('http'), fs = require('fs'), path = require('path'), crypto = require('crypto'), zlib = require('zlib');
 const PUB = path.join(__dirname, 'public'), PORT = process.env.PORT || 3000;
-const NR = 28, NV = 30, NT = 30, MAX = 8, PTS = [10, 8, 6, 5, 4, 3, 2, 1];
+const NR = 28, NV = 30, NT = 30, NA = 10, MAX = 8, PTS = [10, 8, 6, 5, 4, 3, 2, 1];
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 
 const files = {};
@@ -83,32 +83,42 @@ function enter(c, r, m) {
   r.pl.push(p); c.p = p; c.room = r; if (!r.host) r.host = p.id;
   c.send({ t: 'you', id: p.id, tok: p.tok, code: r.code }); sync(r);
 }
-function remove(r, p) { r.pl = r.pl.filter(q => q !== p); clearTimeout(p.tm); if (p.c) { p.c.p = null; p.c = null; } if (!r.pl.length) { clearTimeout(r.tm); rooms.delete(r.code); r.st = 'dead'; } else { sync(r); ready(r); check(r); } }
+function remove(r, p) { r.pl = r.pl.filter(q => q !== p); clearTimeout(p.tm); if (p.c) { p.c.p = null; p.c = null; } if (!r.pl.length) { clearTimeout(r.tm); clearTimeout(r.rt); rooms.delete(r.code); r.st = 'dead'; } else { sync(r); ready(r); check(r); } }
 function gone(c) { const p = c.p, r = c.room; if (!p || p.c !== c) return; p.c = null; c.p = null; p.tm = setTimeout(() => remove(r, p), 30000); sync(r); ready(r); check(r); }
 
 function startRace(r) {
   const act = r.pl.filter(here); if (!act.length) return;
-  if (r.rnd) { do r.ti = crypto.randomInt(NT); while (r.last.includes(r.ti)); }
+  if (r.rnd) { const b = r.ti >= 100; do r.ti = b ? 100 + crypto.randomInt(NA) : crypto.randomInt(NT); while (r.last.includes(r.ti)); }
   r.last = [r.ti, ...r.last].slice(0, 8);
   const grid = act.map(p => ({ id: p.id, nm: p.nm, ri: p.ri, vi: p.vi }));
-  if (r.bots) { const free = (n, k) => shuffle([...Array(n).keys()].filter(i => !grid.some(g => g[k] === i))), rs = free(NR, 'ri'), vs = free(NV, 'vi'); while (grid.length < MAX) grid.push({ id: 0, nm: '', ri: rs.pop(), vi: vs.pop() }); }
+  r.bat = r.ti >= 100;
+  if (r.bots || (r.bat && grid.length < 2)) { const free = (n, k) => shuffle([...Array(n).keys()].filter(i => !grid.some(g => g[k] === i))), rs = free(NR, 'ri'), vs = free(NV, 'vi'); while (grid.length < MAX) grid.push({ id: 0, nm: '', ri: rs.pop(), vi: vs.pop() }); }
   r.pl.forEach(p => { p.inRace = act.includes(p); p.ok = false; });
   r.grid = shuffle(grid); r.st = 'race'; r.gone = false; r.state = []; r.fresh = new Set(); r.doneAt = 0; r.firstFin = 0; r.t0 = Date.now(); r.own = owners(r);
+  r.rn = 1; r.lv = r.grid.map(() => 3); r.kp = r.grid.map(() => 0); r.wins = r.grid.map(() => 0); r.rover = false; r.doneBat = false; clearTimeout(r.rt);
   const load = { t: 'load', ti: r.ti, d: r.d, l: r.l, grid: r.grid, own: r.own }; for (const p of act) p.c.send(load);
   clearTimeout(r.tm); r.tm = setTimeout(() => go(r), 20000); sync(r);
 }
 function go(r) { if (r.st !== 'race' || r.gone) return; r.gone = true; clearTimeout(r.tm); r.goAt = Date.now(); for (const p of r.pl) if (p.c && p.inRace) p.c.send({ t: 'go' }); }
 function ready(r) { if (r.st === 'race' && !r.gone) { const a = r.pl.filter(p => p.inRace && here(p)); if (a.length && a.every(p => p.ok)) go(r); } }
+// Rally battles: the server keeps lives, points and rounds.
+function endRound(r) {
+  if (r.rover || r.st !== 'race') return; r.rover = true;
+  const top = Math.max(...r.lv), w = top > 0 ? r.lv.indexOf(top) : -1; if (w >= 0) r.wins[w]++;
+  const b = { t: 'rnd', n: r.rn, w, pts: r.kp }; for (const p of r.pl) if (p.c && p.inRace) p.c.send(b);
+  r.rt = setTimeout(() => { if (r.st !== 'race') return; if (r.rn >= 3) return finish(r); r.rn++; r.rover = false; r.lv = r.grid.map(() => 3); r.state = []; r.fresh.clear(); r.goAt = Date.now(); for (const p of r.pl) if (p.c && p.inRace) p.c.send({ t: 'rgo', n: r.rn, pts: r.kp, wins: r.wins }); }, 4500);
+}
 function check(r) {
   if (r.st !== 'race' || !r.gone) return;
+  if (r.bat) { if (!r.pl.some(p => p.inRace && here(p))) { clearTimeout(r.rt); return finish(r); } if (!r.rover && Date.now() - r.goAt > 310000) endRound(r); return; }
   const act = r.pl.filter(p => p.inRace && here(p)), fin = g => r.state[g] ? r.state[g][14] : 0, slot = p => r.grid.findIndex(g => g.id === p.id);
   const done = act.every(p => fin(slot(p))), now = Date.now(); if (act.some(p => fin(slot(p))) && !r.firstFin) r.firstFin = now;
   if (!act.length || (done && now - r.firstFin > 3500 && (r.doneAt ||= now) && now - r.doneAt > 3000) || (r.firstFin && now - r.firstFin > 60000) || now - r.goAt > 15 * 60000) finish(r);
 }
 function finish(r) {
-  const o = r.grid.map((g, i) => ({ g: i, id: g.id, fin: r.state[i] ? r.state[i][14] : 0, pr: r.state[i] ? r.state[i][7] : -1e9 })).sort((a, b) => a.fin && b.fin ? a.fin - b.fin : a.fin ? -1 : b.fin ? 1 : b.pr - a.pr);
+  const o = r.grid.map((g, i) => ({ g: i, id: g.id, fin: r.state[i] ? r.state[i][14] : 0, pr: r.state[i] ? r.state[i][7] : -1e9 })).sort((a, b) => r.bat ? r.kp[b.g] - r.kp[a.g] || r.wins[b.g] - r.wins[a.g] : a.fin && b.fin ? a.fin - b.fin : a.fin ? -1 : b.fin ? 1 : b.pr - a.pr);
   o.forEach((x, i) => { x.p = i + 1; x.pt = PTS[i]; const p = x.id && r.pl.find(p => p.id === x.id); if (p) p.pts += x.pt; });
-  r.st = 'lobby'; r.doneAt = 0; for (const p of r.pl) if (p.c && p.inRace) p.c.send({ t: 'end', order: o.map(({ g, fin, p, pt }) => ({ g, fin, p, pt })) }); r.pl.forEach(p => p.inRace = false); sync(r);
+  r.st = 'lobby'; r.doneAt = 0; for (const p of r.pl) if (p.c && p.inRace) p.c.send({ t: 'end', order: o.map(({ g, fin, p, pt }) => ({ g, fin: r.bat ? 0 : fin, p, pt, k: r.kp[g], w: r.wins[g] })) }); r.pl.forEach(p => p.inRace = false); sync(r);
 }
 const ITEMS = new Set(['bolt', 'soot', 'coal', 'shield', 'whistle', 'oil', 'mine', 'jam', 'firework', 'tornado', 'anvil', 'globe', 'grapple', 'spring', 'bees', 'boombox', 'over', 'tacks', 'pie', 'bowl']), KINDS = new Set(['slow', 'tug', 'skid', 'flat', 'freeze', 'sting', 'pie', 'toss']), fine = Number.isFinite;
 function onMsg(c, m) {
@@ -117,22 +127,23 @@ function onMsg(c, m) {
     if (m.t === 'make') return enter(c, make(false), m);
     if (m.t === 'quick') return enter(c, [...rooms.values()].find(r => r.pub && r.pl.length < MAX && r.pl.some(here)) || make(true), m);
     if (m.t === 'join') { const r = rooms.get(String(m.code).toUpperCase()); if (!r) return c.send({ t: 'err', m: 'No room has that code.', fatal: 1 }); if (r.pl.length >= MAX) return c.send({ t: 'err', m: 'That room is full.', fatal: 1 }); return enter(c, r, m); }
-    if (m.t === 're') { const r = rooms.get(m.code), p = r && r.pl.find(p => p.tok === m.tok); if (!p) return c.send({ t: 'err', m: 'The room has closed.', fatal: 1 }); if (p.c) { const old = p.c; p.c = null; old.p = null; old.end(); } clearTimeout(p.tm); p.c = c; p.away = false; c.p = p; c.room = r; c.send({ t: 'you', id: p.id, tok: p.tok, code: r.code }); if (r.st === 'race') { r.own = owners(r); all(r, { t: 'own', own: r.own }); if (r.gone && p.inRace) c.send({ t: 's', k: r.state.filter(Boolean) }); } sync(r); }
+    if (m.t === 're') { const r = rooms.get(m.code), p = r && r.pl.find(p => p.tok === m.tok); if (!p) return c.send({ t: 'err', m: 'The room has closed.', fatal: 1 }); if (p.c) { const old = p.c; p.c = null; old.p = null; old.end(); } clearTimeout(p.tm); p.c = c; p.away = false; c.p = p; c.room = r; c.send({ t: 'you', id: p.id, tok: p.tok, code: r.code }); if (r.st === 'race') { r.own = owners(r); all(r, { t: 'own', own: r.own }); if (r.gone && p.inRace) { if (r.bat) c.send({ t: 'bat', n: r.rn, lv: r.lv, pts: r.kp, wins: r.wins }); c.send({ t: 's', k: r.state.filter(Boolean) }); } } sync(r); }
     return;
   }
   const p = c.p, r = c.room, host = r.host === p.id;
   switch (m.t) {
-    case 's': if (r.st === 'race' && r.gone && Array.isArray(m.k)) for (const a of m.k.slice(0, MAX)) if (Array.isArray(a) && a.length === 18 && a.every(fine) && r.own[a[0]] === p.id) { const old = r.state[a[0]]; if (old && old[14]) a[14] = old[14]; r.state[a[0]] = a; (r.fresh ||= new Set()).add(a[0]); } break;
+    case 's': if (r.st === 'race' && r.gone && Array.isArray(m.k)) for (const a of m.k.slice(0, MAX)) if (Array.isArray(a) && a.length === 21 && (!r.bat || a[14] === r.rn) && a.every(fine) && r.own[a[0]] === p.id) { const old = r.state[a[0]]; if (!r.bat && old && old[14]) a[14] = old[14]; r.state[a[0]] = a; (r.fresh ||= new Set()).add(a[0]); } break;
     case 'e': {
       if (r.st !== 'race' || !r.gone || r.own[m.k] !== p.id) return; let o;
       if (m.e === 'f' && ITEMS.has(m.it) && fine(m.sid)) o = { t: 'e', e: 'f', k: m.k, it: m.it, sid: m.sid, tg: int(m.tg, 0, 7, -1) };
       if (m.e === 'b' && int(m.i, 0, 99, -1) >= 0) o = { t: 'e', e: 'b', k: m.k, i: m.i };
-      if (m.e === 'x' && fine(m.sid)) o = { t: 'e', e: 'x', k: m.k, sid: m.sid, h: m.h ? 1 : 0, kd: KINDS.has(m.kd) ? m.kd : 0, o: int(m.o, 0, 7, -1) };
-      if (o) { const b = frame(1, Buffer.from(JSON.stringify(o))); for (const q of r.pl) if (q !== p && q.c && q.inRace) q.c.raw(b); } break;
+      if (m.e === 'x' && fine(m.sid)) o = { t: 'e', e: 'x', k: m.k, sid: m.sid, h: m.h ? 1 : 0, kd: KINDS.has(m.kd) ? m.kd : 0, kl: r.bat && m.kl && m.h && r.lv[m.k] > 0 && !r.rover ? 1 : 0, o: int(m.o, 0, 7, -1) };
+      if (o) { const b = frame(1, Buffer.from(JSON.stringify(o))); for (const q of r.pl) if (q !== p && q.c && q.inRace) q.c.raw(b);
+        if (o.kl) { r.lv[o.k]--; if (o.o >= 0 && o.o !== o.k && o.o < r.grid.length) r.kp[o.o]++; if (r.lv.filter(l => l > 0).length <= 1) endRound(r); } } break;
     }
     case 'ok': p.ok = true; ready(r); break;
     case 'me': p.ri = int(m.ri, 0, NR - 1, p.ri); p.vi = int(m.vi, 0, NV - 1, p.vi); sync(r); break;
-    case 'opt': if (host) { r.ti = int(m.ti, 0, NT - 1, r.ti); r.d = int(m.d, 0, 2, r.d); r.l = int(m.l, 0, 2, r.l); if (typeof m.bots === 'boolean') r.bots = m.bots; if (typeof m.rnd === 'boolean') r.rnd = m.rnd; sync(r); } break;
+    case 'opt': if (host) { r.ti = int(m.ti, 100, 99 + NA, int(m.ti, 0, NT - 1, r.ti)); r.d = int(m.d, 0, 2, r.d); r.l = int(m.l, 0, 2, r.l); if (typeof m.bots === 'boolean') r.bots = m.bots; if (typeof m.rnd === 'boolean') r.rnd = m.rnd; sync(r); } break;
     case 'start': if (host && r.st === 'lobby') startRace(r); break;
     case 'away': p.away = !!m.v; sync(r); ready(r); break;
     case 'bye': remove(r, p); c.end(); break;
